@@ -1,0 +1,347 @@
+import { InlineParser, matchDelimiter } from "./engine.js";
+
+function createTextOrBreak(factory, value) {
+	if (value === "\n") {
+		return factory.createNode("hardBreak", {});
+	}
+	return factory.createTextNode(value);
+}
+
+function readBracketed(source, offset, openChar, closeChar) {
+	if (source[offset] !== openChar) {
+		return null;
+	}
+	let depth = 0;
+	for (let index = offset; index < source.length; index += 1) {
+		const char = source[index];
+		if (char === "\\") {
+			index += 1;
+			continue;
+		}
+		if (char === openChar) {
+			depth += 1;
+			continue;
+		}
+		if (char === closeChar) {
+			depth -= 1;
+			if (depth === 0) {
+				return { start: offset, end: index + 1, contentStart: offset + 1, contentEnd: index };
+			}
+		}
+	}
+	return null;
+}
+
+function parseLinkTarget(source, offset) {
+	if (source[offset] !== "(") {
+		return null;
+	}
+	let index = offset + 1;
+	while (index < source.length && /\s/.test(source[index])) {
+		index += 1;
+	}
+	const hrefStart = index;
+	while (index < source.length && source[index] !== ")" && !/\s/.test(source[index])) {
+		index += 1;
+	}
+	if (index <= hrefStart) {
+		return null;
+	}
+	const href = source.slice(hrefStart, index);
+	while (index < source.length && /\s/.test(source[index])) {
+		index += 1;
+	}
+	let title;
+	if (source[index] === '"' || source[index] === "'") {
+		const quote = source[index];
+		const titleStart = index + 1;
+		index += 1;
+		while (index < source.length && source[index] !== quote) {
+			index += 1;
+		}
+		if (index >= source.length) {
+			return null;
+		}
+		title = source.slice(titleStart, index);
+		index += 1;
+		while (index < source.length && /\s/.test(source[index])) {
+			index += 1;
+		}
+	}
+	if (source[index] !== ")") {
+		return null;
+	}
+	return { href, title, end: index + 1 };
+}
+
+class DelimitedInlineParser extends InlineParser {
+	constructor(options) {
+		super();
+		this.name = options.name;
+		this.open = options.open;
+		this.close = options.close || options.open;
+		this.parseContent = options.parseContent ?? true;
+	}
+
+	match(context) {
+		const open = matchDelimiter(context, this.open, context.offset, context.limit);
+		if (!open || open.start !== context.offset) {
+			return null;
+		}
+		const close = matchDelimiter(context, this.close, open.end, context.limit);
+		if (!close || close.end <= open.end) {
+			return null;
+		}
+		return {
+			name: this.name,
+			start: open.start,
+			end: close.end,
+			contentStart: open.end,
+			contentEnd: close.start,
+			parseContent: this.parseContent,
+		};
+	}
+
+	process(context, match) {
+		const source = context.slice(match.contentStart, match.contentEnd);
+		const children = this.parseContent && context.engine
+			? context.engine.parseInlineNodes(context, source, match.contentStart)
+			: [context.factory.createTextNode(source)];
+		return context.factory.createNode(this.name, {}, ...children);
+	}
+}
+
+class EscapeInlineParser extends InlineParser {
+	match(context) {
+		if (context.peek(1) !== "\\" || context.offset + 1 >= context.limit) {
+			return null;
+		}
+		return {
+			start: context.offset,
+			end: context.offset + 2,
+			value: context.peek(1, context.offset + 1),
+		};
+	}
+
+	process(context, match) {
+		return createTextOrBreak(context.factory, match.value);
+	}
+}
+
+class HardBreakInlineParser extends InlineParser {
+	match(context) {
+		if (context.peek(3) === "  \n") {
+			return { start: context.offset, end: context.offset + 3 };
+		}
+		return null;
+	}
+
+	process(context) {
+		return context.factory.createNode("hardBreak", {});
+	}
+}
+
+class CodeSpanInlineParser extends InlineParser {
+	match(context) {
+		const source = context.source;
+		let length = 0;
+		while (context.offset + length < context.limit && source[context.offset + length] === "`") {
+			length += 1;
+		}
+		if (!length) {
+			return null;
+		}
+		const fence = "`".repeat(length);
+		const close = source.indexOf(fence, context.offset + length);
+		if (close === -1 || close >= context.limit) {
+			return null;
+		}
+		return {
+			start: context.offset,
+			end: close + length,
+			contentStart: context.offset + length,
+			contentEnd: close,
+		};
+	}
+
+	process(context, match) {
+		return context.factory.createNode("code", {}, context.factory.createTextNode(context.slice(match.contentStart, match.contentEnd)));
+	}
+}
+
+class EmphasisInlineParser extends InlineParser {
+	constructor(options) {
+		super();
+		this.name = options.name;
+		this.marker = options.marker;
+		this.parseContent = options.parseContent ?? true;
+	}
+
+	match(context) {
+		if (context.peek(this.marker.length) !== this.marker) {
+			return null;
+		}
+		const close = context.source.indexOf(this.marker, context.offset + this.marker.length);
+		if (close === -1 || close >= context.limit || close === context.offset + this.marker.length) {
+			return null;
+		}
+		return {
+			start: context.offset,
+			end: close + this.marker.length,
+			contentStart: context.offset + this.marker.length,
+			contentEnd: close,
+		};
+	}
+
+	process(context, match) {
+		const source = context.slice(match.contentStart, match.contentEnd);
+		const children = this.parseContent
+			? context.engine.parseInlineNodes(context, source, match.contentStart)
+			: [context.factory.createTextNode(source)];
+		return context.factory.createNode(this.name, {}, ...children);
+	}
+}
+
+class LinkInlineParser extends InlineParser {
+	match(context) {
+		const label = readBracketed(context.source, context.offset, "[", "]");
+		if (!label) {
+			return null;
+		}
+		const target = parseLinkTarget(context.source, label.end);
+		if (!target || label.end >= context.limit || target.end > context.limit) {
+			return null;
+		}
+		return {
+			start: context.offset,
+			end: target.end,
+			contentStart: label.contentStart,
+			contentEnd: label.contentEnd,
+			href: target.href,
+			title: target.title,
+		};
+	}
+
+	process(context, match) {
+		const label = context.slice(match.contentStart, match.contentEnd);
+		const children = context.engine.parseInlineNodes(context, label, match.contentStart);
+		return context.factory.createNode("link", { href: match.href, title: match.title }, ...children);
+	}
+}
+
+class ImageInlineParser extends InlineParser {
+	match(context) {
+		if (context.peek(2, context.offset) !== "![") {
+			return null;
+		}
+		const label = readBracketed(context.source, context.offset + 1, "[", "]");
+		if (!label) {
+			return null;
+		}
+		const target = parseLinkTarget(context.source, label.end);
+		if (!target || target.end > context.limit) {
+			return null;
+		}
+		return {
+			start: context.offset,
+			end: target.end,
+			alt: context.slice(label.contentStart, label.contentEnd),
+			href: target.href,
+			title: target.title,
+		};
+	}
+
+	process(context, match) {
+		return context.factory.createNode("image", { src: match.href, alt: match.alt, title: match.title });
+	}
+}
+
+class AutolinkInlineParser extends InlineParser {
+	match(context) {
+		if (context.peek(1) !== "<") {
+			return null;
+		}
+		const end = context.source.indexOf(">", context.offset + 1);
+		if (end === -1 || end >= context.limit) {
+			return null;
+		}
+		const value = context.slice(context.offset + 1, end);
+		if (!/^(?:https?:\/\/|mailto:|[^\s@]+@[^\s@]+\.[^\s@]+$)/.test(value)) {
+			return null;
+		}
+		return { start: context.offset, end: end + 1, value };
+	}
+
+	process(context, match) {
+		const href = match.value.includes(":") ? match.value : `mailto:${match.value}`;
+		return context.factory.createNode("link", { href }, context.factory.createTextNode(match.value));
+	}
+}
+
+function createDelimitedInlineParser(options) {
+	return new DelimitedInlineParser(options);
+}
+
+function createEscapeInlineParser() {
+	return new EscapeInlineParser();
+}
+
+function createHardBreakInlineParser() {
+	return new HardBreakInlineParser();
+}
+
+function createCodeSpanInlineParser() {
+	return new CodeSpanInlineParser();
+}
+
+function createEmphasisInlineParser(options) {
+	return new EmphasisInlineParser(options);
+}
+
+function createLinkInlineParser() {
+	return new LinkInlineParser();
+}
+
+function createImageInlineParser() {
+	return new ImageInlineParser();
+}
+
+function createAutolinkInlineParser() {
+	return new AutolinkInlineParser();
+}
+
+function createMarkdownInlineParsers() {
+	return [
+		createEscapeInlineParser(),
+		createHardBreakInlineParser(),
+		createCodeSpanInlineParser(),
+		createImageInlineParser(),
+		createLinkInlineParser(),
+		createAutolinkInlineParser(),
+		createEmphasisInlineParser({ name: "strong", marker: "**" }),
+		createEmphasisInlineParser({ name: "strong", marker: "__" }),
+		createEmphasisInlineParser({ name: "delete", marker: "~~" }),
+		createEmphasisInlineParser({ name: "em", marker: "*" }),
+		createEmphasisInlineParser({ name: "em", marker: "_" }),
+	];
+}
+
+export {
+	DelimitedInlineParser,
+	EscapeInlineParser,
+	HardBreakInlineParser,
+	CodeSpanInlineParser,
+	EmphasisInlineParser,
+	LinkInlineParser,
+	ImageInlineParser,
+	AutolinkInlineParser,
+	createAutolinkInlineParser,
+	createCodeSpanInlineParser,
+	createDelimitedInlineParser,
+	createEmphasisInlineParser,
+	createEscapeInlineParser,
+	createHardBreakInlineParser,
+	createImageInlineParser,
+	createLinkInlineParser,
+	createMarkdownInlineParsers,
+};
