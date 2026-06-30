@@ -3,6 +3,7 @@ import {
 	ContainerParser,
 	escapeRegExp,
 	matchDelimiter,
+	normalizeReferenceLabel,
 	parseAttributes,
 	RegionParser,
 } from "./engine.js";
@@ -19,6 +20,11 @@ function trimRange(context, start, end) {
 	return { start: from, end: to };
 }
 
+function countLeadingIndent(line) {
+	const match = line.match(/^[ \t]*/);
+	return match ? match[0].length : 0;
+}
+
 function stripListItemMarker(line) {
 	const unordered = line.match(/^(\s{0,3})([-+*])(?:\s+|$)(.*)$/);
 	if (unordered) {
@@ -26,6 +32,7 @@ function stripListItemMarker(line) {
 			ordered: false,
 			marker: unordered[2],
 			indent: unordered[1].length,
+			contentIndent: unordered[0].length - unordered[3].length,
 			content: unordered[3],
 			padding: unordered[0].length - unordered[3].length,
 		};
@@ -41,36 +48,38 @@ function stripListItemMarker(line) {
 		marker: `${ordered[2]}${ordered[3]}`,
 		start: Number(ordered[2]),
 		indent: ordered[1].length,
+		contentIndent: ordered[0].length - ordered[4].length,
 		content: ordered[4],
 		padding: ordered[0].length - ordered[4].length,
 	};
 }
 
-function normalizeParagraphChildren(context, engine, content, startOffset) {
-	if (!content.trim()) {
-		return [];
-	}
-	return [
-		{
-			type: "paragraph",
-			attributes: {},
-			start: startOffset,
-			end: startOffset + content.length,
-			children: engine.parseInlineNodes(context, content, startOffset),
-		},
-	];
-}
-
-function parseInlineParagraphs(context, engine, items) {
+function parseNestedBlocks(context, engine, items) {
 	const blocks = [];
 	for (const item of items) {
-		const text = item.lines.join("\n").trim();
-		if (!text) {
+		const text = item.lines.map((line) => line.text).join("\n");
+		if (!text.trim()) {
 			continue;
 		}
-		blocks.push(...normalizeParagraphChildren(context, engine, text, item.offset));
+		blocks.push(...engine.parseVirtualBlocks(context, text, item.baseOffset));
 	}
 	return blocks;
+}
+
+function parseReferenceDefinitionLine(line) {
+	const match = line.match(/^ {0,3}\[([^\]]+)\]:\s*(?:<([^>\n]+)>|(\S+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\s*$/);
+	if (!match) {
+		return null;
+	}
+	const label = normalizeReferenceLabel(match[1]);
+	if (!label) {
+		return null;
+	}
+	return {
+		label,
+		href: match[2] ?? match[3],
+		title: match[4] ?? match[5] ?? match[6],
+	};
 }
 
 class DelimitedRegionParser extends RegionParser {
@@ -471,6 +480,91 @@ class ThematicBreakBlockParser extends BlockParser {
 	}
 }
 
+class ReferenceDefinitionBlockParser extends BlockParser {
+	collectReferences(context, engine) {
+		let cursor = 0;
+		while (cursor < context.source.length) {
+			const line = engine.readLine(context, cursor, context.source.length);
+			const definition = parseReferenceDefinitionLine(line.text);
+			if (definition) {
+				context.references.set(definition.label, {
+					href: definition.href,
+					title: definition.title,
+				});
+			}
+			if (line.next <= cursor) {
+				break;
+			}
+			cursor = line.next;
+		}
+	}
+
+	matchStart(context) {
+		const line = context.readLine(context.offset, context.limit);
+		if (!parseReferenceDefinitionLine(line.text)) {
+			return null;
+		}
+		return { start: line.start, end: line.next };
+	}
+
+	matchEnd(context, start) {
+		return { start: start.start, end: start.end };
+	}
+
+	process() {
+		return [];
+	}
+}
+
+class FencedCodeBlockParser extends BlockParser {
+	matchStart(context) {
+		const line = context.readLine(context.offset, context.limit);
+		const match = line.text.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+		if (!match) {
+			return null;
+		}
+		return {
+			start: line.start,
+			end: line.next,
+			fence: match[2],
+			marker: match[2][0],
+			info: match[3].trim(),
+		};
+	}
+
+	matchEnd(context, start) {
+		const matcher = new RegExp(`^( {0,3})${escapeRegExp(start.fence)}${start.marker}*\\s*$`);
+		let cursor = start.end;
+		while (cursor < context.limit) {
+			const line = context.readLine(cursor, context.limit);
+			if (matcher.test(line.text)) {
+				return { start: start.start, end: line.next, contentStart: start.end, contentEnd: line.start };
+			}
+			if (line.next <= cursor) {
+				break;
+			}
+			cursor = line.next;
+		}
+		return { start: start.start, end: context.limit, contentStart: start.end, contentEnd: context.limit };
+	}
+
+	process(context, start, end) {
+		const attributes = { fence: start.fence };
+		if (start.info) {
+			attributes.info = start.info;
+			attributes.language = start.info.split(/\s+/, 1)[0];
+		}
+		return {
+			type: "code",
+			attributes,
+			start: end.contentStart,
+			end: end.contentEnd,
+			parseInline: false,
+			children: [context.factory.createTextNode(context.slice(end.contentStart, end.contentEnd))],
+		};
+	}
+}
+
 class IndentedCodeBlockParser extends BlockParser {
 	matchStart(context) {
 		const line = context.readLine(context.offset, context.limit);
@@ -559,18 +653,19 @@ class BlockquoteBlockParser extends BlockParser {
 			const match = line.text.match(/^( {0,3})> ?(.*)$/);
 			if (!match) {
 				if (current) {
-					current.lines.push("");
+					current.lines.push({ text: line.text });
 				}
 				cursor = line.next;
 				continue;
 			}
 			if (!match[2].trim()) {
 				if (current) {
-					current.lines.push("");
+					current.lines.push({ text: "" });
 				}
 			} else {
-				current ||= { offset: line.start + match[0].indexOf(match[2]), lines: [] };
-				current.lines.push(match[2]);
+				const contentStart = line.start + match[0].length - match[2].length;
+				current ||= { baseOffset: contentStart, lines: [] };
+				current.lines.push({ text: match[2] });
 			}
 			if (line.next <= cursor) {
 				break;
@@ -591,7 +686,7 @@ class BlockquoteBlockParser extends BlockParser {
 			start: start.start,
 			end: end.end,
 			parseInline: false,
-			children: parseInlineParagraphs(context, context.engine, groups),
+			children: parseNestedBlocks(context, context.engine, groups),
 		};
 	}
 }
@@ -601,6 +696,33 @@ class ListBlockParser extends BlockParser {
 		super();
 		this.options = options || {};
 		this.ordered = this.options.ordered;
+	}
+
+	isSiblingMarker(marker, baseIndent) {
+		return marker && marker.ordered === this.ordered && marker.indent <= baseIndent;
+	}
+
+	canContinueListItem(context, line, baseIndent, contentIndent, afterBlankLine) {
+		if (!line.text.trim()) {
+			return true;
+		}
+
+		const marker = stripListItemMarker(line.text);
+		const indent = countLeadingIndent(line.text);
+
+		if (this.isSiblingMarker(marker, baseIndent)) {
+			return true;
+		}
+
+		if (indent >= contentIndent || (marker && marker.indent > baseIndent)) {
+			return true;
+		}
+
+		if (afterBlankLine) {
+			return false;
+		}
+
+		return !context.engine.isBlockBoundary(context, line.start, context.limit);
 	}
 
 	matchStart(context) {
@@ -613,47 +735,59 @@ class ListBlockParser extends BlockParser {
 	}
 
 	matchEnd(context, start) {
+		const baseIndent = start.marker.indent;
+		const contentIndent = Math.max(start.marker.contentIndent, baseIndent + 1);
 		let cursor = start.start;
 		let end = start.end;
+		let afterBlankLine = false;
 		while (cursor < context.limit) {
 			const line = context.readLine(cursor, context.limit);
 			const marker = stripListItemMarker(line.text);
-			if (marker && marker.ordered === this.ordered) {
+			if (this.isSiblingMarker(marker, baseIndent)) {
 				end = line.next;
+				afterBlankLine = false;
 				cursor = line.next;
 				continue;
+			}
+			if (!this.canContinueListItem(context, line, baseIndent, contentIndent, afterBlankLine)) {
+				break;
 			}
 			if (!line.text.trim()) {
 				end = line.next;
+				afterBlankLine = true;
 				cursor = line.next;
 				continue;
 			}
-			if (/^(?: {2,}|\t)/.test(line.text)) {
-				end = line.next;
-				cursor = line.next;
-				continue;
-			}
-			break;
+			end = line.next;
+			afterBlankLine = false;
+			cursor = line.next;
 		}
 		return { start: start.start, end };
 	}
 
 	process(context, start, end) {
+		const baseIndent = start.marker.indent;
+		const contentIndent = Math.max(start.marker.contentIndent, baseIndent + 1);
 		const items = [];
 		let current = null;
 		let cursor = start.start;
+		let afterBlankLine = false;
 		while (cursor < end.end) {
 			const line = context.readLine(cursor, end.end);
 			const marker = stripListItemMarker(line.text);
-			if (marker && marker.ordered === this.ordered) {
+			const indent = countLeadingIndent(line.text);
+			if (this.isSiblingMarker(marker, baseIndent)) {
 				if (current) {
 					items.push(current);
 				}
+				const prefixLength = marker.contentIndent;
 				current = {
-					offset: line.start + line.text.indexOf(marker.content),
-					lines: [marker.content],
+					baseOffset: line.start + prefixLength,
+					lines: [{ text: marker.content }],
 					marker,
+					hadBlankLine: false,
 				};
+				afterBlankLine = false;
 				cursor = line.next;
 				continue;
 			}
@@ -661,12 +795,30 @@ class ListBlockParser extends BlockParser {
 				cursor = line.next;
 				continue;
 			}
+			if (!this.canContinueListItem(context, line, baseIndent, contentIndent, afterBlankLine)) {
+				break;
+			}
 			if (!line.text.trim()) {
-				current.lines.push("");
+				current.lines.push({ text: "" });
+				current.hadBlankLine = true;
+				afterBlankLine = true;
 				cursor = line.next;
 				continue;
 			}
-			current.lines.push(line.text.replace(/^(?: {2,}|\t)/, ""));
+			if (indent >= contentIndent) {
+				current.lines.push({ text: line.text.slice(contentIndent) });
+				afterBlankLine = false;
+				cursor = line.next;
+				continue;
+			}
+			if (marker && marker.indent > baseIndent) {
+				current.lines.push({ text: line.text.slice(contentIndent) });
+				afterBlankLine = false;
+				cursor = line.next;
+				continue;
+			}
+			current.lines.push({ text: line.text });
+			afterBlankLine = false;
 			if (line.next <= cursor) {
 				break;
 			}
@@ -676,20 +828,28 @@ class ListBlockParser extends BlockParser {
 			items.push(current);
 		}
 
+		const children = items.map((item) => ({
+			type: "listItem",
+			attributes: { marker: item.marker.marker },
+			start: item.baseOffset,
+			end: item.baseOffset + item.lines.map((line) => line.text).join("\n").length,
+			parseInline: false,
+			children: parseNestedBlocks(context, context.engine, [item]),
+		}));
+
+		const tight = items.every((item) => !item.hadBlankLine);
+
+		for (const child of children) {
+			child.attributes = { ...child.attributes, tight };
+		}
+
 		return {
 			type: this.ordered ? "orderedList" : "bulletList",
-			attributes: this.ordered ? { ordered: true, start: start.marker.start || 1 } : { ordered: false },
+			attributes: this.ordered ? { ordered: true, start: start.marker.start || 1, tight } : { ordered: false, tight },
 			start: start.start,
 			end: end.end,
 			parseInline: false,
-			children: items.map((item) => ({
-				type: "listItem",
-				attributes: { marker: item.marker.marker },
-				start: item.offset,
-				end: item.offset + item.lines.join("\n").length,
-				parseInline: false,
-				children: parseInlineParagraphs(context, context.engine, [item]),
-			})),
+			children,
 		};
 	}
 }
@@ -743,50 +903,20 @@ function createFencedRegionParser(options = undefined) {
 	return new FencedCodeRegionParser(normalized);
 }
 
-function createHtmlXmlTagParser(options = undefined) {
-	return new HtmlXmlTagParser(options);
-}
-
-function createHeadingBlockParser() {
-	return new HeadingBlockParser();
-}
-
-function createThematicBreakBlockParser() {
-	return new ThematicBreakBlockParser();
-}
-
-function createIndentedCodeBlockParser() {
-	return new IndentedCodeBlockParser();
-}
-
-function createBlockquoteBlockParser() {
-	return new BlockquoteBlockParser();
-}
-
-function createOrderedListBlockParser() {
-	return new ListBlockParser({ ordered: true });
-}
-
-function createUnorderedListBlockParser() {
-	return new ListBlockParser({ ordered: false });
-}
-
-function createParagraphBlockParser() {
-	return new ParagraphBlockParser();
-}
-
 function createMarkdownRegionParsers(options = undefined) {
 	return [createFencedRegionParser(options)];
 }
 
 function createMarkdownBlockParsers() {
 	return [
-		createHeadingBlockParser(),
-		createThematicBreakBlockParser(),
-		createIndentedCodeBlockParser(),
-		createBlockquoteBlockParser(),
-		createOrderedListBlockParser(),
-		createUnorderedListBlockParser(),
+		new HeadingBlockParser(),
+		new ThematicBreakBlockParser(),
+		new ReferenceDefinitionBlockParser(),
+		new FencedCodeBlockParser(),
+		new IndentedCodeBlockParser(),
+		new BlockquoteBlockParser(),
+		new ListBlockParser({ ordered: true }),
+		new ListBlockParser({ ordered: false }),
 	];
 }
 
@@ -796,19 +926,13 @@ export {
 	HtmlXmlTagParser,
 	HeadingBlockParser,
 	ThematicBreakBlockParser,
+	ReferenceDefinitionBlockParser,
+	FencedCodeBlockParser,
 	IndentedCodeBlockParser,
 	BlockquoteBlockParser,
 	ListBlockParser,
 	ParagraphBlockParser,
-	createBlockquoteBlockParser,
 	createFencedRegionParser,
-	createHeadingBlockParser,
-	createHtmlXmlTagParser,
-	createIndentedCodeBlockParser,
 	createMarkdownBlockParsers,
 	createMarkdownRegionParsers,
-	createOrderedListBlockParser,
-	createParagraphBlockParser,
-	createThematicBreakBlockParser,
-	createUnorderedListBlockParser,
 };

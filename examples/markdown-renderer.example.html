@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light">
+    <title>markish.js Markdown Renderer Demo</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown.min.css">
+    <link rel="icon" href="data:,">
+    <style>
+      html {
+          color-scheme: light;
+      }
+
+      body {
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+          margin: 0;
+          padding: 20px;
+          background: #f6f8fa;
+          color: #24292f;
+      }
+      .container {
+          display: flex;
+          gap: 20px;
+          max-width: 1400px;
+          margin: 0 auto;
+          height: 90vh;
+      }
+      .panel {
+          flex: 1;
+          background: white;
+          border-radius: 8px;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+      }
+      .header {
+          padding: 12px 16px;
+          background: #f1f3f5;
+          border-bottom: 1px solid #d0d7de;
+          font-weight: 600;
+          color: #24292f;
+      }
+      textarea {
+          flex: 1;
+          padding: 16px;
+          border: none;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+          font-size: 14px;
+          line-height: 1.6;
+          resize: none;
+          outline: none;
+          background: #fafbfc;
+      }
+      .preview {
+          flex: 1;
+          padding: 24px;
+          overflow: auto;
+          background: white;
+      }
+      .markdown-body {
+          max-width: 100%;
+          box-sizing: border-box;
+          background: #ffffff;
+          color: #24292f;
+      }
+      .markdown-body h1, .markdown-body h2 {
+          border-bottom: 1px solid #d0d7de;
+          padding-bottom: 0.3em;
+      }
+      .split {
+          width: 6px;
+          background: #d0d7de;
+          cursor: col-resize;
+          margin: 20px 0;
+          border-radius: 3px;
+      }
+      .split:hover {
+          background: #0969da;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="panel">
+        <div class="header">Markdown Input</div>
+        <textarea id="input" spellcheck="false"># Welcome to markish.js
+
+**markish.js** is a flexible, high-performance markup parser.
+
+## Features
+
+- Fast incremental parsing
+- Highly configurable
+- Supports Markdown, custom syntax, and embedded blocks
+- Small bundle size
+
+## Code Example
+
+\`\`\`js
+const parser = new markish.Markish({
+    profile: markish.profiles.markdown
+});
+
+const html = parser.parseToHTML(\`# Hello World\`);
+console.log(html);
+\`\`\`
+
+> This is a **live preview**. Edit the markdown on the left to see real-time updates on the right!
+
+---
+
+**Try it out:**
+- Add headings, lists, tables, or code blocks
+- Change the text above
+- The right side uses GitHub's markdown CSS
+</textarea>
+      </div>
+      <div class="split" id="split"></div>
+      <div class="panel">
+        <div class="header">Rendered Preview (GitHub Markdown CSS)<span id="hud" style="float:right;font:10px/1 monospace;opacity:.6;margin-left:8px"></span></div>
+        <div class="preview">
+          <article id="preview" class="markdown-body"></article>
+        </div>
+      </div>
+    </div>
+    <script type="module">
+      import * as markish from '../src/js/markish/index.js';
+
+      window.markish = markish;
+
+      const input = document.getElementById('input');
+      const preview = document.getElementById('preview');
+      const hud = document.getElementById('hud');
+
+      // Use the reusable incremental renderer (direct DOM, patch-free in-place updates)
+      const renderer = new markish.MarkishHTMLRenderer(preview);
+
+      let lastMarkdown = '';
+
+      function updateHud(ms, { touched = 1, total = 1 }, parseMs = 0) {
+          if (!hud) return;
+          const p = parseMs ? ` p${parseMs.toFixed(1)}` : '';
+          hud.textContent = `${ms.toFixed(1)}ms${p} (${touched}/${total})`;
+      }
+
+      function render() {
+          const markdown = input.value;
+          if (markdown === lastMarkdown) return;
+          lastMarkdown = markdown;
+
+          const t0 = performance.now();
+          renderer.setSource(markdown);
+          const t1 = performance.now();
+
+          const info = renderer.lastRender || { touched: 1, total: 1 };
+          updateHud(t1 - t0, info, 0);
+      }
+
+      // Initial render
+      render();
+
+      // Live update (rAF throttled for low latency)
+      let raf = null;
+      input.addEventListener('input', () => {
+          if (raf) return;
+          raf = requestAnimationFrame(() => {
+              raf = null;
+              render();
+          });
+      });
+
+      // Resizable splitter
+      const split = document.getElementById('split');
+      let isDragging = false;
+      let startX, startLeftFlex;
+
+      split.addEventListener('mousedown', (e) => {
+          isDragging = true;
+          startX = e.clientX;
+          const container = document.querySelector('.container');
+          const leftPanel = container.children[0];
+          const computed = window.getComputedStyle(leftPanel);
+          startLeftFlex = parseFloat(computed.flexBasis || computed.flexGrow);
+      });
+
+      document.addEventListener('mousemove', (e) => {
+          if (!isDragging) return;
+          const container = document.querySelector('.container');
+          const rect = container.getBoundingClientRect();
+          const delta = e.clientX - startX;
+          const percent = Math.max(20, Math.min(80, ((startX + delta - rect.left) / rect.width) * 100));
+          container.children[0].style.flex = `0 0 ${percent}%`;
+      });
+
+      document.addEventListener('mouseup', () => {
+          isDragging = false;
+      });
+    </script>
+  </body>
+</html>

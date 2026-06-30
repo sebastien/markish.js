@@ -7,11 +7,16 @@ function escapeRegExp(value) {
 
 function parseAttributes(source) {
 	const attributes = {};
-	const matcher = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>/]+)))?/g;
+	const matcher =
+		/([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>/]+)))?/g;
 	for (const match of source.matchAll(matcher)) {
 		attributes[match[1]] = match[2] ?? match[3] ?? match[4] ?? true;
 	}
 	return attributes;
+}
+
+function normalizeReferenceLabel(value) {
+	return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 function matchDelimiter(context, delimiter, start, limit) {
@@ -27,7 +32,9 @@ function matchDelimiter(context, delimiter, start, limit) {
 	}
 	if (delimiter instanceof RegExp) {
 		const source = context.slice(start, limit);
-		const flags = delimiter.flags.includes("g") ? delimiter.flags : `${delimiter.flags}g`;
+		const flags = delimiter.flags.includes("g")
+			? delimiter.flags
+			: `${delimiter.flags}g`;
 		const matcher = new RegExp(delimiter.source, flags);
 		const match = matcher.exec(source);
 		if (!match) {
@@ -75,8 +82,7 @@ class ContainerParser extends RegionParser {
 	}
 }
 
-class TagParser extends ContainerParser {
-}
+class TagParser extends ContainerParser {}
 
 class ParserContext {
 	constructor(source = "", profile = undefined, options = undefined) {
@@ -89,7 +95,11 @@ class ParserContext {
 		this.line = 1;
 		this.column = 1;
 		this.limit = source.length;
-		this.document = this.factory.createDocument({ root: this.profile.root }, [], []);
+		this.document = this.factory.createDocument(
+			{ root: this.profile.root },
+			[],
+			[],
+		);
 		this.regions = [];
 		this.regionStack = [];
 		this.currentRegion = null;
@@ -98,8 +108,10 @@ class ParserContext {
 		this.revision = 0;
 		this.pendingRegionScan = true;
 		this.pendingScanRegion = null;
+		this.pendingReferenceScan = true;
 		this.pendingContainerReconciliation = true;
 		this.dirtyRegionIds = new Set();
+		this.references = new Map();
 	}
 
 	eof() {
@@ -217,7 +229,12 @@ class ParserContext {
 	findOwningRegionInfo(start, end, regions = this.regions, parent = null) {
 		for (const region of regions) {
 			if (start >= region.start && end <= region.end) {
-				const nested = this.findOwningRegionInfo(start, end, region.regions || [], region);
+				const nested = this.findOwningRegionInfo(
+					start,
+					end,
+					region.regions || [],
+					region,
+				);
 				return nested || { region, parent };
 			}
 		}
@@ -233,6 +250,7 @@ class ParserContext {
 
 	scheduleRegionScan(region = null) {
 		this.pendingRegionScan = true;
+		this.pendingReferenceScan = true;
 		this.pendingContainerReconciliation = true;
 		if (region === null || this.pendingScanRegion === null) {
 			this.pendingScanRegion = region;
@@ -250,7 +268,7 @@ class ParserContext {
 
 	nextDirtyRegion(regions = this.regions) {
 		for (const region of regions) {
-			if (region.state === "dirty" || region.state === "open") {
+			if (region.state === "dirty") {
 				return region;
 			}
 			const nested = this.nextDirtyRegion(region.regions || []);
@@ -298,6 +316,11 @@ class ParserEngine {
 	}
 
 	step(context) {
+		if (context.pendingReferenceScan) {
+			this.rebuildReferences(context);
+			return true;
+		}
+
 		if (context.pendingRegionScan) {
 			const owner = context.pendingScanRegion;
 			this.scanRegions(context, owner || undefined);
@@ -334,7 +357,11 @@ class ParserEngine {
 				continue;
 			}
 
-			const nextOffset = this.findNextRegionBoundary(context, offset + 1, regionEnd);
+			const nextOffset = this.findNextRegionBoundary(
+				context,
+				offset + 1,
+				regionEnd,
+			);
 			scanned.push(this.createTextRegion(context, offset, nextOffset));
 			offset = nextOffset;
 		}
@@ -371,7 +398,9 @@ class ParserEngine {
 		let boundary = limit;
 		for (const parser of context.profile.regions) {
 			const scope = this.createScanScope(context, offset, limit);
-			const start = parser.findStart ? parser.findStart(scope) : parser.matchStart(scope);
+			const start = parser.findStart
+				? parser.findStart(scope)
+				: parser.matchStart(scope);
 			if (start && start.start < boundary) {
 				boundary = start.start;
 			}
@@ -389,7 +418,8 @@ class ParserEngine {
 			nextLine: (at = offset, max = limit) => this.nextLine(context, at, max),
 			isLineStart: (at = offset) => this.isLineStart(context, at),
 			readLine: (at = offset, max = limit) => this.readLine(context, at, max),
-			skipBlankLines: (at = offset, max = limit) => this.skipBlankLines(context, at, max),
+			skipBlankLines: (at = offset, max = limit) =>
+				this.skipBlankLines(context, at, max),
 			peek(length = 1, at = offset) {
 				return context.peek(length, at);
 			},
@@ -519,7 +549,13 @@ class ParserEngine {
 			}
 
 			if (region.kind === "container") {
-				this.scanRegions(context, region, region.contentStart, region.contentEnd);
+				this.scanRegions(
+					context,
+					region,
+					region.contentStart,
+					region.contentEnd,
+				);
+				context.markRegionDirty(region);
 				this.reconcileContainers(context, region.regions);
 			}
 		}
@@ -530,11 +566,16 @@ class ParserEngine {
 	matchContainerInRegion(context, region) {
 		for (const parser of context.profile.containers) {
 			const scope = this.createScanScope(context, region.start, region.end);
-			const open = parser.findStart ? parser.findStart(scope) : parser.matchOpen(scope);
+			const open = parser.findStart
+				? parser.findStart(scope)
+				: parser.matchOpen(scope);
 			if (!open || open.start < region.start || open.start >= region.end) {
 				continue;
 			}
-			const close = parser.matchClose(this.createScanScope(context, open.end, region.end), open);
+			const close = parser.matchClose(
+				this.createScanScope(context, open.end, region.end),
+				open,
+			);
 			if (!close || close.end > region.end) {
 				continue;
 			}
@@ -549,9 +590,12 @@ class ParserEngine {
 				parser,
 				parseContent: close.parseContent ?? open.parseContent ?? true,
 			});
+			context.markRegionDirty(normalized);
 			const parts = [];
 			if (region.start < normalized.start) {
-				parts.push(this.createTextRegion(context, region.start, normalized.start));
+				parts.push(
+					this.createTextRegion(context, region.start, normalized.start),
+				);
 			}
 			parts.push(normalized);
 			if (normalized.end < region.end) {
@@ -577,7 +621,11 @@ class ParserEngine {
 		if (region.kind === "container") {
 			let children = [];
 			if (region.parseContent === false) {
-				children = [context.factory.createTextNode(context.slice(region.contentStart, region.contentEnd))];
+				children = [
+					context.factory.createTextNode(
+						context.slice(region.contentStart, region.contentEnd),
+					),
+				];
 			} else if (Array.isArray(region.regions) && region.regions.length) {
 				for (const nested of region.regions) {
 					children.push(...this.parseRegionChildren(context, nested));
@@ -598,6 +646,10 @@ class ParserEngine {
 	}
 
 	parseRegionChildren(context, region) {
+		if (region.kind === "container") {
+			return this.parseBlocks(context, region);
+		}
+
 		if (region.parseContent === false) {
 			return [
 				{
@@ -606,12 +658,60 @@ class ParserEngine {
 					start: region.contentStart,
 					end: region.contentEnd,
 					parseInline: false,
-					children: [context.factory.createTextNode(context.slice(region.contentStart, region.contentEnd))],
+					children: [
+						context.factory.createTextNode(
+							context.slice(region.contentStart, region.contentEnd),
+						),
+					],
 				},
 			];
 		}
 
-		return this.parseBlockRange(context, region.contentStart, region.contentEnd);
+		return this.parseBlockRange(
+			context,
+			region.contentStart,
+			region.contentEnd,
+		);
+	}
+
+	parseVirtualBlocks(context, source, baseOffset = 0) {
+		const virtualContext = {
+			...context,
+			source,
+			limit: source.length,
+			offset: 0,
+			peek(length = 1, offset = 0) {
+				return source.slice(offset, offset + length);
+			},
+			slice(start, end) {
+				return source.slice(start, end);
+			},
+		};
+		const blocks = this.parseBlockRange(virtualContext, 0, source.length);
+		return this.shiftNodeOffsets(blocks, baseOffset);
+	}
+
+	shiftNodeOffsets(nodes, delta) {
+		return nodes.map((node) => this.shiftNodeOffset(node, delta));
+	}
+
+	shiftNodeOffset(node, delta) {
+		if (!node || typeof node !== "object") {
+			return node;
+		}
+		const shifted = { ...node };
+		if (typeof shifted.start === "number") {
+			shifted.start += delta;
+		}
+		if (typeof shifted.end === "number") {
+			shifted.end += delta;
+		}
+		if (Array.isArray(shifted.children)) {
+			shifted.children = shifted.children.map((child) =>
+				this.shiftNodeOffset(child, delta),
+			);
+		}
+		return shifted;
 	}
 
 	parseBlockRange(context, start, end) {
@@ -622,7 +722,11 @@ class ParserEngine {
 			const matched = this.parseNextBlock(context, cursor, end);
 			if (matched) {
 				nodes.push(...matched.blocks);
-				cursor = this.skipBlankLines(context, Math.max(cursor + 1, matched.end), end);
+				cursor = this.skipBlankLines(
+					context,
+					Math.max(cursor + 1, matched.end),
+					end,
+				);
 				continue;
 			}
 
@@ -631,7 +735,11 @@ class ParserEngine {
 			if (paragraph) {
 				nodes.push(paragraph);
 			}
-			cursor = this.skipBlankLines(context, Math.max(cursor + 1, boundary), end);
+			cursor = this.skipBlankLines(
+				context,
+				Math.max(cursor + 1, boundary),
+				end,
+			);
 		}
 
 		return nodes;
@@ -694,7 +802,10 @@ class ParserEngine {
 			if (line.start !== cursor && !line.text.trim()) {
 				return line.start;
 			}
-			if (line.start !== cursor && this.isBlockBoundary(context, line.start, limit)) {
+			if (
+				line.start !== cursor &&
+				this.isBlockBoundary(context, line.start, limit)
+			) {
 				return line.start;
 			}
 			if (line.next <= lineStart) {
@@ -719,6 +830,16 @@ class ParserEngine {
 		return false;
 	}
 
+	rebuildReferences(context) {
+		context.references = new Map();
+		for (const parser of context.profile.blocks) {
+			if (typeof parser.collectReferences === "function") {
+				parser.collectReferences(context, this);
+			}
+		}
+		context.pendingReferenceScan = false;
+	}
+
 	createParagraphNode(context, start, end) {
 		let blockStart = start;
 		let blockEnd = end;
@@ -736,7 +857,11 @@ class ParserEngine {
 			attributes: {},
 			start: blockStart,
 			end: blockEnd,
-			children: this.parseInlineNodes(context, context.slice(blockStart, blockEnd), blockStart),
+			children: this.parseInlineNodes(
+				context,
+				context.slice(blockStart, blockEnd),
+				blockStart,
+			),
 		};
 	}
 
@@ -761,7 +886,8 @@ class ParserEngine {
 				source,
 				offset: cursor,
 				limit,
-				peek: (length = 1, offset = cursor) => source.slice(offset, offset + length),
+				peek: (length = 1, offset = cursor) =>
+					source.slice(offset, offset + length),
 				slice: (start, end) => source.slice(start, end),
 			};
 
@@ -804,9 +930,10 @@ export {
 	escapeRegExp,
 	InlineParser,
 	matchDelimiter,
-	parseAttributes,
+	normalizeReferenceLabel,
 	ParserContext,
 	ParserEngine,
+	parseAttributes,
 	RegionParser,
 	TagParser,
 };

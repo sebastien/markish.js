@@ -1,51 +1,5 @@
-import {
-	AutolinkInlineParser,
-	BlockParser,
-	BlockquoteBlockParser,
-	CodeSpanInlineParser,
-	ContainerParser,
-	DelimitedInlineParser,
-	DelimitedRegionParser,
-	EmphasisInlineParser,
-	EscapeInlineParser,
-	FencedCodeRegionParser,
-	HtmlXmlTagParser,
-	HeadingBlockParser,
-	HardBreakInlineParser,
-	ImageInlineParser,
-	IndentedCodeBlockParser,
-	InlineParser,
-	LinkInlineParser,
-	ListBlockParser,
-	ParserContext,
-	ParserEngine,
-	ParagraphBlockParser,
-	RegionParser,
-	TagParser,
-	ThematicBreakBlockParser,
-	createAutolinkInlineParser,
-	createBlockquoteBlockParser,
-	createCodeSpanInlineParser,
-	createDelimitedInlineParser,
-	createEmphasisInlineParser,
-	createEscapeInlineParser,
-	createFencedRegionParser,
-	createHeadingBlockParser,
-	createHardBreakInlineParser,
-	createHtmlXmlTagParser,
-	createImageInlineParser,
-	createIndentedCodeBlockParser,
-	createLinkInlineParser,
-	createMarkdownBlockParsers,
-	createMarkdownInlineParsers,
-	createMarkdownRegionParsers,
-	createOrderedListBlockParser,
-	createParagraphBlockParser,
-	createThematicBreakBlockParser,
-	createUnorderedListBlockParser,
-} from "./parser/index.js";
 import { getMarkdownProfile } from "./frontend/markdown.js";
-import { comment, document, node, region, text, DocumentFactory } from "./model.js";
+import { ParserEngine } from "./parser/index.js";
 import { normalizeProfile } from "./profile.js";
 
 function parse(text, profile = undefined, options = undefined) {
@@ -62,59 +16,34 @@ function format(document, profile = undefined) {
 	return document;
 }
 
+export { format, getMarkdownProfile, normalizeProfile, parse };
+
+export const profiles = {
+	markdown: getMarkdownProfile,
+	normalize: normalizeProfile,
+};
+
+export * as model from "./model.js";
+
 export {
-	AutolinkInlineParser,
 	BlockParser,
-	BlockquoteBlockParser,
-	CodeSpanInlineParser,
-	comment,
 	ContainerParser,
-	createAutolinkInlineParser,
-	createBlockquoteBlockParser,
-	createCodeSpanInlineParser,
-	createDelimitedInlineParser,
-	createEmphasisInlineParser,
-	createEscapeInlineParser,
-	createFencedRegionParser,
-	createHeadingBlockParser,
-	createHardBreakInlineParser,
-	createHtmlXmlTagParser,
-	createImageInlineParser,
-	createIndentedCodeBlockParser,
-	createLinkInlineParser,
-	createMarkdownBlockParsers,
-	createMarkdownInlineParsers,
-	createMarkdownRegionParsers,
-	createOrderedListBlockParser,
-	createParagraphBlockParser,
-	createThematicBreakBlockParser,
-	createUnorderedListBlockParser,
-	DelimitedInlineParser,
-	DelimitedRegionParser,
-	document,
-	DocumentFactory,
-	EmphasisInlineParser,
-	EscapeInlineParser,
-	FencedCodeRegionParser,
-	format,
-	HeadingBlockParser,
-	HardBreakInlineParser,
-	HtmlXmlTagParser,
-	ImageInlineParser,
-	IndentedCodeBlockParser,
 	InlineParser,
-	LinkInlineParser,
-	ListBlockParser,
-	node,
-	ParagraphBlockParser,
-	parse,
 	ParserContext,
 	ParserEngine,
 	RegionParser,
-	region,
 	TagParser,
-	text,
-	ThematicBreakBlockParser,
-	normalizeProfile,
-	getMarkdownProfile,
-};
+} from "./parser/engine.js";
+
+export * as parsers from "./parser/index.js";
+
+export {
+	buildDOMNode,
+	computeReplaceRange,
+	createHTMLRenderer,
+	defaultBlockKey,
+	HTMLRendererStrategy,
+	IncrementalRenderer,
+	MarkishHTMLRenderer,
+	RendererStrategy,
+} from "./ui.js";

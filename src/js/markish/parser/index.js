@@ -1,3 +1,4 @@
+export * as blocks from "./blocks.js";
 export {
 	BlockParser,
 	ContainerParser,
@@ -7,46 +8,4 @@ export {
 	RegionParser,
 	TagParser,
 } from "./engine.js";
-
-export {
-	DelimitedRegionParser,
-	FencedCodeRegionParser,
-	HtmlXmlTagParser,
-	HeadingBlockParser,
-	ThematicBreakBlockParser,
-	IndentedCodeBlockParser,
-	BlockquoteBlockParser,
-	ListBlockParser,
-	ParagraphBlockParser,
-	createBlockquoteBlockParser,
-	createFencedRegionParser,
-	createHeadingBlockParser,
-	createHtmlXmlTagParser,
-	createIndentedCodeBlockParser,
-	createMarkdownBlockParsers,
-	createMarkdownRegionParsers,
-	createOrderedListBlockParser,
-	createParagraphBlockParser,
-	createThematicBreakBlockParser,
-	createUnorderedListBlockParser,
-} from "./blocks.js";
-
-export {
-	DelimitedInlineParser,
-	EscapeInlineParser,
-	HardBreakInlineParser,
-	CodeSpanInlineParser,
-	EmphasisInlineParser,
-	LinkInlineParser,
-	ImageInlineParser,
-	AutolinkInlineParser,
-	createAutolinkInlineParser,
-	createCodeSpanInlineParser,
-	createDelimitedInlineParser,
-	createEmphasisInlineParser,
-	createEscapeInlineParser,
-	createHardBreakInlineParser,
-	createImageInlineParser,
-	createLinkInlineParser,
-	createMarkdownInlineParsers,
-} from "./inlines.js";
+export * as inlines from "./inlines.js";
