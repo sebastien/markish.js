@@ -1,5 +1,5 @@
 import { DocumentFactory } from "../model.js";
-import { normalizeProfile } from "../profile.js";
+import { profile } from "../profile.js";
 
 function escapeRegExp(value) {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -85,8 +85,8 @@ class ContainerParser extends RegionParser {
 class TagParser extends ContainerParser {}
 
 class ParserContext {
-	constructor(source = "", profile = undefined, options = undefined) {
-		this.profile = normalizeProfile(profile);
+	constructor(source = "", p = undefined, options = undefined) {
+		this.profile = profile(p);
 		this.factory = this.profile.factory || new DocumentFactory();
 		this.engine = null;
 		this.options = { ...this.profile.options, ...options };
@@ -296,18 +296,18 @@ class ParserContext {
 }
 
 class ParserEngine {
-	constructor(profile = undefined) {
-		this.profile = normalizeProfile(profile);
+	constructor(p = undefined) {
+		this.profile = profile(p);
 	}
 
-	createContext(source = "", profile = this.profile, options = undefined) {
-		const context = new ParserContext(source, profile, options);
+	createContext(source = "", p = this.profile, options = undefined) {
+		const context = new ParserContext(source, p, options);
 		context.engine = this;
 		return context;
 	}
 
-	parse(source, profile = this.profile, options = undefined) {
-		const context = this.createContext(source, profile, options);
+	parse(source, p = this.profile, options = undefined) {
+		const context = this.createContext(source, p, options);
 		while (this.step(context)) {
 			// Continue until the pipeline reaches a stable state.
 		}

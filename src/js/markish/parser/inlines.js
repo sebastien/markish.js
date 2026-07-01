@@ -2,7 +2,13 @@ import {
 	InlineParser,
 	matchDelimiter,
 	normalizeReferenceLabel,
+	parseAttributes,
 } from "./engine.js";
+import {
+	defaultBlockTags,
+	defaultRawTags,
+	defaultVoidTags,
+} from "./blocks.js";
 
 function createTextOrBreak(factory, value) {
 	if (value === "\n") {
@@ -454,6 +460,123 @@ class AutolinkInlineParser extends InlineParser {
 	}
 }
 
+class HtmlXmlInlineParser extends InlineParser {
+	constructor(options = undefined) {
+		super();
+		this.options = options || {};
+		this.voidTags = new Set(
+			(this.options.voidTags || defaultVoidTags).map((_) => _.toLowerCase()),
+		);
+		this.rawTags = new Set(
+			(this.options.rawTags || defaultRawTags).map((_) => _.toLowerCase()),
+		);
+		this.blockTags = new Set(
+			(this.options.blockTags || defaultBlockTags).map((_) => _.toLowerCase()),
+		);
+	}
+
+	match(context) {
+		const source = context.slice(context.offset, context.limit);
+		const openMatch = source.match(
+			/^<([A-Za-z_][\w:.-]*)(?:\s+([^<>]*?))?\s*(\/?)>/,
+		);
+		if (!openMatch) {
+			return null;
+		}
+
+		const start = context.offset;
+		const end = start + openMatch[0].length;
+		const name = openMatch[1];
+		const normalizedName = name.toLowerCase();
+		const selfClosing =
+			openMatch[3] === "/" || this.voidTags.has(normalizedName);
+		const parseContent = !this.rawTags.has(normalizedName);
+
+		if (this.blockTags.has(normalizedName)) {
+			return null;
+		}
+
+		const open = {
+			name,
+			normalizedName,
+			attributes: parseAttributes(openMatch[2] || ""),
+			start,
+			end,
+			contentStart: end,
+			selfClosing,
+			parseContent,
+		};
+
+		if (selfClosing) {
+			return { ...open, contentEnd: end };
+		}
+
+		const close = this.matchClose(context, open);
+		if (!close?.closed) {
+			return null;
+		}
+		if (/\r?\n/.test(context.slice(open.contentStart, close.contentEnd))) {
+			return null;
+		}
+
+		return {
+			...open,
+			end: close.end,
+			contentEnd: close.contentEnd,
+		};
+	}
+
+	matchClose(context, open) {
+		const source = context.slice(open.end, context.limit);
+		const name = open.normalizedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const matcher = new RegExp(
+			`<(/?)(${name})(?:\\s+[^<>]*?)?\\s*(/?)>`,
+			"gi",
+		);
+		let depth = 1;
+
+		for (const match of source.matchAll(matcher)) {
+			const start = open.end + match.index;
+			const end = start + match[0].length;
+			const isClosing = match[1] === "/";
+			const isSelfClosing =
+				match[3] === "/" || this.voidTags.has(match[2].toLowerCase());
+
+			if (isClosing) {
+				depth -= 1;
+				if (depth === 0) {
+					return {
+						start,
+						end,
+						contentEnd: start,
+						closed: true,
+					};
+				}
+				continue;
+			}
+
+			if (!isSelfClosing) {
+				depth += 1;
+			}
+		}
+
+		return null;
+	}
+
+	process(context, match) {
+		if (match.selfClosing) {
+			return context.factory.createNode(match.name, match.attributes);
+		}
+
+		const source = context.slice(match.contentStart, match.contentEnd);
+		const children = match.parseContent
+			? context.engine.parseInlineNodes(context, source, match.contentStart)
+			: [context.factory.createTextNode(source)];
+
+		return context.factory.createNode(match.name, match.attributes, ...children);
+	}
+}
+
 function createMarkdownInlineParsers() {
 	return [
 		new EscapeInlineParser(),
@@ -464,6 +587,7 @@ function createMarkdownInlineParsers() {
 		new LinkInlineParser(),
 		new ReferenceLinkInlineParser(),
 		new AutolinkInlineParser(),
+		new HtmlXmlInlineParser(),
 		new EmphasisInlineParser({ name: "strong", marker: "**" }),
 		new EmphasisInlineParser({ name: "strong", marker: "__" }),
 		new EmphasisInlineParser({ name: "delete", marker: "~~" }),
@@ -480,6 +604,7 @@ export {
 	EmphasisInlineParser,
 	EscapeInlineParser,
 	HardBreakInlineParser,
+	HtmlXmlInlineParser,
 	ImageInlineParser,
 	LinkInlineParser,
 	ReferenceImageInlineParser,

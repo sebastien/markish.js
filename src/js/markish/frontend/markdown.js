@@ -3,9 +3,9 @@ import {
 	HtmlXmlTagParser,
 } from "../parser/blocks.js";
 import { createMarkdownInlineParsers } from "../parser/inlines.js";
-import { normalizeProfile } from "../profile.js";
+import { normalizeProfile, registerMarkdownCreator } from "../profile.js";
 
-function getMarkdownProfile(overrides = undefined) {
+function createMarkdownProfile(overrides = undefined) {
 	return normalizeProfile({
 		name: "markdown",
 		regions: [],
@@ -16,4 +16,6 @@ function getMarkdownProfile(overrides = undefined) {
 	});
 }
 
-export { getMarkdownProfile };
+registerMarkdownCreator(createMarkdownProfile);
+
+export { createMarkdownProfile as getMarkdownProfile };

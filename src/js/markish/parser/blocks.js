@@ -82,6 +82,77 @@ function parseReferenceDefinitionLine(line) {
 	};
 }
 
+const defaultVoidTags = [
+	"area",
+	"base",
+	"br",
+	"col",
+	"embed",
+	"hr",
+	"img",
+	"input",
+	"link",
+	"meta",
+	"param",
+	"source",
+	"track",
+	"wbr",
+];
+
+const defaultRawTags = ["script", "style"];
+
+const defaultBlockTags = [
+	"address",
+	"article",
+	"aside",
+	"blockquote",
+	"body",
+	"caption",
+	"center",
+	"colgroup",
+	"dd",
+	"details",
+	"dialog",
+	"dir",
+	"div",
+	"dl",
+	"dt",
+	"fieldset",
+	"figcaption",
+	"figure",
+	"footer",
+	"form",
+	"h1",
+	"h2",
+	"h3",
+	"h4",
+	"h5",
+	"h6",
+	"head",
+	"header",
+	"hgroup",
+	"hr",
+	"html",
+	"legend",
+	"li",
+	"main",
+	"menu",
+	"nav",
+	"ol",
+	"p",
+	"pre",
+	"section",
+	"summary",
+	"table",
+	"tbody",
+	"td",
+	"tfoot",
+	"th",
+	"thead",
+	"tr",
+	"ul",
+];
+
 class DelimitedRegionParser extends RegionParser {
 	constructor(options) {
 		super();
@@ -265,47 +336,76 @@ class HtmlXmlTagParser extends ContainerParser {
 		super();
 		this.options = options || {};
 		this.allowOpen = this.options.allowOpen ?? true;
-		this.voidTags = new Set((this.options.voidTags || [
-			"area",
-			"base",
-			"br",
-			"col",
-			"embed",
-			"hr",
-			"img",
-			"input",
-			"link",
-			"meta",
-			"param",
-			"source",
-			"track",
-			"wbr",
-		]).map((_) => _.toLowerCase()));
-		this.rawTags = new Set((this.options.rawTags || ["script", "style"]).map((_) => _.toLowerCase()));
+		this.voidTags = new Set(
+			(this.options.voidTags || defaultVoidTags).map((_) => _.toLowerCase()),
+		);
+		this.rawTags = new Set(
+			(this.options.rawTags || defaultRawTags).map((_) => _.toLowerCase()),
+		);
+		this.blockTags = new Set(
+			(this.options.blockTags || defaultBlockTags).map((_) => _.toLowerCase()),
+		);
+	}
+
+	isKnownBlockTag(name) {
+		return this.blockTags.has(name);
+	}
+
+	shouldTreatAsBlock(context, open) {
+		if (this.isKnownBlockTag(open.normalizedName)) {
+			return true;
+		}
+		if (open.selfClosing) {
+			return false;
+		}
+		const close = this.matchClose(
+			this.createInnerScope(context, open.end, context.limit),
+			open,
+		);
+		if (!close) {
+			return false;
+		}
+		return /\r?\n/.test(context.slice(open.contentStart, close.contentEnd));
+	}
+
+	createInnerScope(context, offset, limit) {
+		return {
+			...context,
+			offset,
+			limit,
+			peek(length = 1, at = offset) {
+				return context.peek(length, at);
+			},
+			slice(start, end) {
+				return context.slice(start, end);
+			},
+		};
 	}
 
 	findStart(context) {
 		const source = context.slice(context.offset, context.limit);
-		const match = source.match(/<([A-Za-z_][\w:.-]*)(?:\s+([^<>]*?))?\s*(\/?)>/);
-		if (!match) {
-			return null;
+		const matcher = /<([A-Za-z_][\w:.-]*)(?:\s+([^<>]*?))?\s*(\/?)>/g;
+		for (const match of source.matchAll(matcher)) {
+			const start = context.offset + match.index;
+			const end = start + match[0].length;
+			const name = match[1];
+			const normalizedName = name.toLowerCase();
+			const open = {
+				kind: "container",
+				name,
+				normalizedName,
+				start,
+				end,
+				contentStart: end,
+				attributes: parseAttributes(match[2] || ""),
+				selfClosing: match[3] === "/" || this.voidTags.has(normalizedName),
+				parseContent: !this.rawTags.has(normalizedName),
+			};
+			if (this.shouldTreatAsBlock(context, open)) {
+				return open;
+			}
 		}
-		const start = context.offset + match.index;
-		const end = start + match[0].length;
-		const name = match[1];
-		const normalizedName = name.toLowerCase();
-		const selfClosing = match[3] === "/" || this.voidTags.has(normalizedName);
-		const parseContent = !this.rawTags.has(normalizedName);
-		return {
-			kind: "container",
-			name,
-			start,
-			end,
-			contentStart: end,
-			attributes: parseAttributes(match[2] || ""),
-			selfClosing,
-			parseContent,
-		};
+		return null;
 	}
 
 	matchOpen(context) {
@@ -507,7 +607,7 @@ class ReferenceDefinitionBlockParser extends BlockParser {
 		return { start: line.start, end: line.next };
 	}
 
-	matchEnd(context, start) {
+	matchEnd(_context, start) {
 		return { start: start.start, end: start.end };
 	}
 
@@ -932,6 +1032,9 @@ export {
 	BlockquoteBlockParser,
 	ListBlockParser,
 	ParagraphBlockParser,
+	defaultBlockTags,
+	defaultRawTags,
+	defaultVoidTags,
 	createFencedRegionParser,
 	createMarkdownBlockParsers,
 	createMarkdownRegionParsers,

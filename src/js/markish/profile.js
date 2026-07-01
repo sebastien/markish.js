@@ -4,6 +4,20 @@ function normalizeParserList(value) {
 	return Array.isArray(value) ? value.filter(Boolean) : [];
 }
 
+let markdownCreator = null;
+
+function registerMarkdownCreator(fn) {
+	markdownCreator = fn;
+}
+
+function createMarkdownBase(overrides = undefined) {
+	if (typeof markdownCreator === "function") {
+		return markdownCreator(overrides);
+	}
+	// Fallback: named markdown profile without parsers (minimal)
+	return { name: "markdown", ...(overrides || {}) };
+}
+
 function normalizeProfile(profile = undefined) {
 	const normalized = profile || {};
 	const factory = normalized.factory || new DocumentFactory();
@@ -27,4 +41,41 @@ function normalizeProfile(profile = undefined) {
 	};
 }
 
-export { normalizeProfile };
+function resolveProfile(nameOrConfig, overrides) {
+	if (nameOrConfig == null) {
+		const base = createMarkdownBase(overrides);
+		return normalizeProfile(base);
+	}
+
+	if (typeof nameOrConfig === "string") {
+		const key = nameOrConfig.toLowerCase();
+		if (key === "md" || key === "markdown") {
+			const base = createMarkdownBase(overrides);
+			return normalizeProfile(base);
+		}
+		const cfg = { name: nameOrConfig, ...(overrides || {}) };
+		return normalizeProfile(cfg);
+	}
+
+	if (typeof nameOrConfig === "object") {
+		const name = (nameOrConfig.name || "").toLowerCase();
+		let base;
+		if (name === "md" || name === "markdown") {
+			base = createMarkdownBase(nameOrConfig);
+		} else {
+			base = { ...nameOrConfig };
+		}
+		if (overrides) {
+			base = { ...base, ...overrides };
+		}
+		return normalizeProfile(base);
+	}
+
+	return normalizeProfile(nameOrConfig);
+}
+
+function profile(nameOrConfig, overrides) {
+	return resolveProfile(nameOrConfig, overrides);
+}
+
+export { normalizeProfile, profile, registerMarkdownCreator };

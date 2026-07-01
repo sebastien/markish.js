@@ -1,132 +1,12 @@
-import { getMarkdownProfile } from "./frontend/markdown.js";
 import { ParserEngine } from "./parser/index.js";
-import { normalizeProfile } from "./profile.js";
-
-const voidElements = new Set([
-	"area",
-	"base",
-	"br",
-	"col",
-	"embed",
-	"hr",
-	"img",
-	"input",
-	"link",
-	"meta",
-	"source",
-	"track",
-	"wbr",
-]);
-
-function getOmitList(type) {
-	if (type === "heading") return ["level", "style"];
-	if (type === "bulletList" || type === "orderedList")
-		return ["ordered", "tight"];
-	if (type === "listItem") return ["marker", "tight"];
-	return [];
-}
-
-function setDOMAttributes(el, attributes = {}, omit = []) {
-	Object.entries(attributes || {}).forEach(([name, value]) => {
-		if (omit.includes(name) || value === false || value == null) return;
-		if (value === true) {
-			el.setAttribute(name, "");
-		} else {
-			el.setAttribute(name, String(value));
-		}
-	});
-}
-
-function buildDOMNode(block) {
-	if (!block) return null;
-
-	if (Array.isArray(block)) {
-		const frag = document.createDocumentFragment();
-		block.forEach((b) => {
-			const child = buildDOMNode(b);
-			if (child) frag.appendChild(child);
-		});
-		return frag;
-	}
-
-	if (block.type === "#text") {
-		return document.createTextNode(block.value || "");
-	}
-
-	if (block.type === "#comment") {
-		return document.createComment(block.value || "");
-	}
-
-	if (block.type === "document" || block.type === "region") {
-		const frag = document.createDocumentFragment();
-		(block.children || []).forEach((child) => {
-			const c = buildDOMNode(child);
-			if (c) frag.appendChild(c);
-		});
-		return frag;
-	}
-
-	let el;
-	let childTarget = null;
-
-	if (block.type === "heading") {
-		const level = Math.min(
-			6,
-			Math.max(1, Number(block.attributes?.level) || 1),
-		);
-		el = document.createElement(`h${level}`);
-	} else if (block.type === "thematicBreak") {
-		el = document.createElement("hr");
-	} else if (block.type === "hardBreak") {
-		el = document.createElement("br");
-	} else if (block.type === "bulletList") {
-		el = document.createElement("ul");
-	} else if (block.type === "orderedList") {
-		el = document.createElement("ol");
-	} else if (block.type === "listItem") {
-		el = document.createElement("li");
-	} else if (block.type === "image") {
-		el = document.createElement("img");
-	} else if (block.type === "paragraph") {
-		el = document.createElement("p");
-	} else if (block.type === "blockquote") {
-		el = document.createElement("blockquote");
-	} else if (block.type === "code") {
-		el = document.createElement("pre");
-		childTarget = document.createElement("code");
-		const lang = block.attributes?.language || block.attributes?.info;
-		if (lang) {
-			childTarget.className = `language-${lang}`;
-		}
-		el.appendChild(childTarget);
-	} else if (voidElements.has(block.type)) {
-		el = document.createElement(block.type);
-	} else {
-		el = document.createElement(block.type);
-	}
-
-	const omit = getOmitList(block.type);
-	setDOMAttributes(el, block.attributes, omit);
-
-	// For void elements, no children
-	const target = childTarget || el;
-	if (!voidElements.has(block.type) && block.type !== "image") {
-		(block.children || []).forEach((child) => {
-			const childNode = buildDOMNode(child);
-			if (childNode) {
-				if (childNode.nodeType === 11) {
-					// DOCUMENT_FRAGMENT_NODE
-					target.appendChild(childNode);
-				} else {
-					target.appendChild(childNode);
-				}
-			}
-		});
-	}
-
-	// Special case for lists and items if needed, but general children should work
-	return el;
-}
+import { profile } from "./profile.js";
+import {
+	buildDOMNode,
+	getCodeLanguage,
+	getOmitList,
+	isBlockCode,
+	setDOMAttributes,
+} from "./backend/dom.js";
 
 function defaultBlockKey(block, src) {
 	if (
@@ -167,16 +47,16 @@ function computeReplaceRange(oldS, newS) {
  * performing mutations on their render target.
  */
 class RendererStrategy {
-	createBlockNode(block) {
+	createBlockNode(_block) {
 		throw new Error("RendererStrategy.createBlockNode must be implemented");
 	}
-	updateBlockNode(node, block) {}
-	insertNode(node, before = null) {}
-	removeNode(node) {}
-	replaceNode(oldNode, newNode) {}
-	moveNode(node, before = null) {}
+	updateBlockNode(_node, _block) {}
+	insertNode(_node, _before = null) {}
+	removeNode(_node) {}
+	replaceNode(_oldNode, _newNode) {}
+	moveNode(_node, _before = null) {}
 	// Optional hook
-	getBlockKey(block, source) {
+	getBlockKey(_block, _source) {
 		return null;
 	}
 }
@@ -211,21 +91,23 @@ class HTMLRendererStrategy extends RendererStrategy {
 
 		let target = node;
 		if (block.type === "code") {
-			const code = document.createElement("code");
-			const lang = block.attributes?.language || block.attributes?.info;
-			if (lang) code.className = `language-${lang}`;
-			node.appendChild(code);
-			target = code;
+			if (isBlockCode(block)) {
+				// node is the <pre>, ensure inner <code> with lang class
+				const code = document.createElement("code");
+				const lang = getCodeLanguage(block);
+				if (lang) code.className = `language-${lang}`;
+				node.appendChild(code);
+				target = code;
+			} else {
+				// inline code: the node itself is <code>
+				target = node;
+			}
 		}
 
 		(block.children || []).forEach((child) => {
 			const childNode = buildDOMNode(child);
 			if (childNode) {
-				if (childNode.nodeType === 11) {
-					target.appendChild(childNode);
-				} else {
-					target.appendChild(childNode);
-				}
+				target.appendChild(childNode);
 			}
 		});
 	}
@@ -269,7 +151,7 @@ class IncrementalRenderer {
 			throw new Error("IncrementalRenderer requires a RendererStrategy");
 		}
 		this.strategy = strategy;
-		this.profile = normalizeProfile(options.profile || getMarkdownProfile());
+		this.profile = profile(options.profile);
 		this.engine = null;
 		this.ctx = null;
 		this.currentSource = "";

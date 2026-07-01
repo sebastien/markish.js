@@ -1,30 +1,8 @@
-import { getMarkdownProfile } from "./frontend/markdown.js";
 import { ParserEngine } from "./parser/index.js";
-import { normalizeProfile } from "./profile.js";
-
-function parse(text, profile = undefined, options = undefined) {
-	const normalizedProfile = normalizeProfile(profile || getMarkdownProfile());
-	const engine = new ParserEngine(normalizedProfile);
-	return engine.parse(text, normalizedProfile, options);
-}
-
-function format(document, profile = undefined) {
-	const normalizedProfile = normalizeProfile(profile || getMarkdownProfile());
-	if (typeof normalizedProfile.format === "function") {
-		return normalizedProfile.format(document, normalizedProfile);
-	}
-	return document;
-}
-
-export { format, getMarkdownProfile, normalizeProfile, parse };
-
-export const profiles = {
-	markdown: getMarkdownProfile,
-	normalize: normalizeProfile,
-};
-
+import { profile } from "./profile.js";
+// Side-effect import ensures the markdown profile creator is registered
+import "./frontend/markdown.js";
 export * as model from "./model.js";
-
 export {
 	BlockParser,
 	ContainerParser,
@@ -34,9 +12,7 @@ export {
 	RegionParser,
 	TagParser,
 } from "./parser/engine.js";
-
 export * as parsers from "./parser/index.js";
-
 export {
 	buildDOMNode,
 	computeReplaceRange,
@@ -47,3 +23,27 @@ export {
 	MarkishHTMLRenderer,
 	RendererStrategy,
 } from "./ui.js";
+import { toHTML } from "./backend/html.js";
+import { toDOM } from "./backend/dom.js";
+
+function parse(text, p = undefined, options = undefined) {
+	const normalizedProfile = profile(p);
+	const engine = new ParserEngine(normalizedProfile);
+	return engine.parse(text, normalizedProfile, options);
+}
+
+function format(document, p = undefined) {
+	const normalizedProfile = profile(p);
+	if (typeof normalizedProfile.format === "function") {
+		return normalizedProfile.format(document, normalizedProfile);
+	}
+	return document;
+}
+
+const profiles = {
+	markdown: profile("markdown"),
+};
+
+export { format, parse, profile, profiles, toDOM, toHTML };
+export default { profile, parse, format, profiles, toDOM, toHTML };
+// EOF
