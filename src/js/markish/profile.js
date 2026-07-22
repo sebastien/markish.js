@@ -74,8 +74,27 @@ function resolveProfile(nameOrConfig, overrides) {
 	return normalizeProfile(nameOrConfig);
 }
 
-function profile(nameOrConfig, overrides) {
+function createProfile(nameOrConfig, overrides) {
 	return resolveProfile(nameOrConfig, overrides);
 }
 
-export { normalizeProfile, profile, registerMarkdownCreator };
+function isProfile(value) {
+	return Boolean(
+		value &&
+		typeof value === "object" &&
+		Array.isArray(value.regions) &&
+		Array.isArray(value.containers) &&
+		Array.isArray(value.blocks) &&
+		Array.isArray(value.inlines),
+	);
+}
+
+const profile = createProfile;
+
+export {
+	createProfile,
+	isProfile,
+	normalizeProfile,
+	profile,
+	registerMarkdownCreator,
+};

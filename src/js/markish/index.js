@@ -1,8 +1,48 @@
-import { ParserEngine } from "./parser/index.js";
-import { profile } from "./profile.js";
-// Side-effect import ensures the markdown profile creator is registered
-import "./frontend/markdown.js";
-export * as model from "./model.js";
+import {
+	createProfile,
+	normalizeProfile,
+	registerMarkdownCreator,
+} from "./profile.js";
+import * as model from "./model.js";
+import * as parser from "./parser.js";
+import * as blocks from "./parser/blocks.js";
+import * as inlines from "./parser/inlines.js";
+import { HtmlXmlTagParser } from "./parser/blocks.js";
+import { ParserEngine } from "./parser.js";
+import { toHTML, toDOM } from "./render.js";
+
+function createMarkdownProfile(overrides = undefined) {
+	return normalizeProfile({
+		name: "markdown",
+		regions: blocks.createMarkdownRegionParsers(),
+		containers: [new HtmlXmlTagParser()],
+		blocks: blocks.createMarkdownBlockParsers(),
+		inlines: inlines.createMarkdownInlineParsers(),
+		...overrides,
+	});
+}
+
+registerMarkdownCreator(createMarkdownProfile);
+
+const parsers = {
+	blocks,
+	block: blocks,
+	context: parser,
+	inline: inlines,
+	inlines,
+	parser,
+	region: blocks,
+};
+
+export { model };
+export {
+	createCommentNode,
+	createDocument,
+	createNode,
+	createRegion,
+	createTextNode,
+	DocumentFactory,
+} from "./model.js";
 export {
 	BlockParser,
 	ContainerParser,
@@ -10,9 +50,7 @@ export {
 	ParserContext,
 	ParserEngine,
 	RegionParser,
-	TagParser,
-} from "./parser/engine.js";
-export * as parsers from "./parser/index.js";
+} from "./parser.js";
 export {
 	buildDOMNode,
 	computeReplaceRange,
@@ -23,17 +61,15 @@ export {
 	MarkishHTMLRenderer,
 	RendererStrategy,
 } from "./ui.js";
-import { toHTML } from "./backend/html.js";
-import { toDOM } from "./backend/dom.js";
 
 function parse(text, p = undefined, options = undefined) {
-	const normalizedProfile = profile(p);
+	const normalizedProfile = createProfile(p);
 	const engine = new ParserEngine(normalizedProfile);
 	return engine.parse(text, normalizedProfile, options);
 }
 
 function format(document, p = undefined) {
-	const normalizedProfile = profile(p);
+	const normalizedProfile = createProfile(p);
 	if (typeof normalizedProfile.format === "function") {
 		return normalizedProfile.format(document, normalizedProfile);
 	}
@@ -41,9 +77,27 @@ function format(document, p = undefined) {
 }
 
 const profiles = {
-	markdown: profile("markdown"),
+	markdown: createProfile("markdown"),
 };
 
-export { format, parse, profile, profiles, toDOM, toHTML };
-export default { profile, parse, format, profiles, toDOM, toHTML };
+export {
+	createMarkdownProfile,
+	createProfile,
+	createProfile as profile,
+	format,
+	parse,
+	parsers,
+	profiles,
+	toDOM,
+	toHTML,
+};
+export default {
+	createProfile,
+	profile: createProfile,
+	parse,
+	format,
+	profiles,
+	toDOM,
+	toHTML,
+};
 // EOF

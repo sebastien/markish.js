@@ -2,19 +2,19 @@ function normalizeAttributes(attributes) {
 	return attributes || {};
 }
 
-function text(value, attributes = undefined) {
+function createTextNode(value, attributes = undefined) {
 	return { type: "#text", value, attributes: normalizeAttributes(attributes) };
 }
 
-function comment(value, attributes = undefined) {
+function createCommentNode(value, attributes = undefined) {
 	return { type: "#comment", value, attributes: normalizeAttributes(attributes) };
 }
 
-function node(name, attributes = undefined, ...children) {
+function createNode(name, attributes = undefined, ...children) {
 	return { type: name, attributes: normalizeAttributes(attributes), children };
 }
 
-function region(kind, attributes = undefined, children = []) {
+function createRegion(kind, attributes = undefined, children = []) {
 	return {
 		type: "region",
 		kind,
@@ -23,7 +23,7 @@ function region(kind, attributes = undefined, children = []) {
 	};
 }
 
-function document(attributes = undefined, children = [], regions = []) {
+function createDocument(attributes = undefined, children = [], regions = []) {
 	return {
 		type: "document",
 		attributes: normalizeAttributes(attributes),
@@ -34,30 +34,26 @@ function document(attributes = undefined, children = [], regions = []) {
 
 class DocumentFactory {
 	createDocument(attributes = undefined, children = [], regions = []) {
-		return document(attributes, children, regions);
+		return createDocument(attributes, children, regions);
 	}
 
 	createNode(name, attributes = undefined, ...children) {
-		return node(name, attributes, ...children);
+		return createNode(name, attributes, ...children);
 	}
 
 	createTextNode(value, attributes = undefined) {
-		return text(value, attributes);
+		return createTextNode(value, attributes);
 	}
 
 	createCommentNode(value, attributes = undefined) {
-		return comment(value, attributes);
+		return createCommentNode(value, attributes);
 	}
 
 	createRegion(kind, attributes = undefined, children = []) {
-		return region(kind, attributes, children);
+		return createRegion(kind, attributes, children);
 	}
 
-	cloneNode(value) {
-		return structuredClone(value);
-	}
-
-	flattenRegions(regions) {
+	flattenRegionChildren(regions) {
 		const children = [];
 		for (const current of regions) {
 			if (Array.isArray(current.children) && current.children.length) {
@@ -66,6 +62,47 @@ class DocumentFactory {
 		}
 		return children;
 	}
+
+	flattenRegions(regions) {
+		return this.flattenRegionChildren(regions);
+	}
+
+	cloneNode(value) {
+		return structuredClone(value);
+	}
 }
 
-export { comment, document, node, region, text, DocumentFactory };
+function isTextNode(value) {
+	return value?.type === "#text";
+}
+
+function isCommentNode(value) {
+	return value?.type === "#comment";
+}
+
+function isDocumentNode(value) {
+	return value?.type === "document";
+}
+
+function isRegionNode(value) {
+	return value?.type === "region";
+}
+
+function isElementNode(value) {
+	return Boolean(value && typeof value === "object" && typeof value.type === "string" && !value.type.startsWith("#"));
+}
+
+export {
+	createCommentNode,
+	createDocument,
+	createNode,
+	createRegion,
+	createTextNode,
+	DocumentFactory,
+	isCommentNode,
+	isDocumentNode,
+	isElementNode,
+	isRegionNode,
+	isTextNode,
+	normalizeAttributes,
+};

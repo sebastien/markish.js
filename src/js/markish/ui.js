@@ -1,12 +1,15 @@
-import { ParserEngine } from "./parser/index.js";
-import { profile } from "./profile.js";
+import { ParserEngine } from "./parser.js";
+import { createProfile } from "./profile.js";
 import {
 	buildDOMNode,
+	setDOMAttributes,
+} from "./render.js";
+import {
 	getCodeLanguage,
 	getOmitList,
+	getTagName,
 	isBlockCode,
-	setDOMAttributes,
-} from "./backend/dom.js";
+} from "./render.js";
 
 function defaultBlockKey(block, src) {
 	if (
@@ -77,6 +80,12 @@ class HTMLRendererStrategy extends RendererStrategy {
 
 	createBlockNode(block) {
 		return buildDOMNode(block);
+	}
+
+	canUpdateBlockNode(node, block) {
+		if (!node || !block) return false;
+		const expected = String(isBlockCode(block) ? "pre" : getTagName(block)).toLowerCase();
+		return node.nodeName?.toLowerCase() === expected;
 	}
 
 	updateBlockNode(node, block) {
@@ -151,7 +160,7 @@ class IncrementalRenderer {
 			throw new Error("IncrementalRenderer requires a RendererStrategy");
 		}
 		this.strategy = strategy;
-		this.profile = profile(options.profile);
+		this.profile = createProfile(options.profile);
 		this.engine = null;
 		this.ctx = null;
 		this.currentSource = "";
@@ -240,10 +249,22 @@ class IncrementalRenderer {
 				if (current[i].key !== keys[i]) {
 					const node = current[i].node;
 					const newBlock = blocks[i];
-					this.strategy.updateBlockNode(node, newBlock);
+					if (
+						typeof this.strategy.canUpdateBlockNode === "function" &&
+						!this.strategy.canUpdateBlockNode(node, newBlock)
+					) {
+						const replacement = this.strategy.createBlockNode(newBlock);
+						this.strategy.replaceNode(node, replacement);
+						current[i].node = replacement;
+						if (this.keyAttribute && replacement?.setAttribute) {
+							replacement.setAttribute(this.keyAttribute, keys[i]);
+						}
+					} else {
+						this.strategy.updateBlockNode(node, newBlock);
+					}
 					current[i].key = keys[i];
 					current[i].block = newBlock;
-					if (node?.setAttribute && this.keyAttribute) {
+					if (node?.setAttribute && this.keyAttribute && current[i].node === node) {
 						node.setAttribute(this.keyAttribute, keys[i]);
 					}
 					touched++;

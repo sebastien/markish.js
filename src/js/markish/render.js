@@ -1,38 +1,15 @@
 const voidElements = new Set([
-	"area",
-	"base",
-	"br",
-	"col",
-	"embed",
-	"hr",
-	"img",
-	"input",
-	"link",
-	"meta",
-	"source",
-	"track",
-	"wbr",
+	"area", "base", "br", "col", "embed", "hr", "img", "input",
+	"link", "meta", "source", "track", "wbr",
 ]);
 
 const rawContentElements = new Set(["script", "style"]);
 
 function getOmitList(type) {
 	if (type === "heading") return ["level", "style"];
-	if (type === "bulletList" || type === "orderedList")
-		return ["ordered", "tight"];
+	if (type === "bulletList" || type === "orderedList") return ["ordered", "tight"];
 	if (type === "listItem") return ["marker", "tight"];
 	return [];
-}
-
-function setDOMAttributes(el, attributes = {}, omit = []) {
-	Object.entries(attributes || {}).forEach(([name, value]) => {
-		if (omit.includes(name) || value === false || value == null) return;
-		if (value === true) {
-			el.setAttribute(name, "");
-		} else {
-			el.setAttribute(name, String(value));
-		}
-	});
 }
 
 function getTagName(block) {
@@ -42,18 +19,19 @@ function getTagName(block) {
 		const level = Math.min(6, Math.max(1, Number(block.attributes?.level) || 1));
 		return `h${level}`;
 	}
-	if (t === "thematicBreak") return "hr";
-	if (t === "hardBreak") return "br";
-	if (t === "bulletList") return "ul";
-	if (t === "orderedList") return "ol";
-	if (t === "listItem") return "li";
-	if (t === "image") return "img";
-	if (t === "paragraph") return "p";
-	if (t === "blockquote") return "blockquote";
-	if (t === "link") return "a";
-	if (t === "delete") return "del";
-	if (t === "code") return "code";
-	return t;
+	return {
+		thematicBreak: "hr",
+		hardBreak: "br",
+		bulletList: "ul",
+		orderedList: "ol",
+		listItem: "li",
+		image: "img",
+		paragraph: "p",
+		blockquote: "blockquote",
+		link: "a",
+		delete: "del",
+		code: "code",
+	}[t] || t;
 }
 
 function isBlockCode(block) {
@@ -62,8 +40,7 @@ function isBlockCode(block) {
 }
 
 function isInlineCode(block) {
-	if (block?.type !== "code") return false;
-	return !isBlockCode(block);
+	return block?.type === "code" && !isBlockCode(block);
 }
 
 function getCodeLanguage(block) {
@@ -76,6 +53,23 @@ function isVoid(tag) {
 
 function isRawContent(tag) {
 	return rawContentElements.has(String(tag).toLowerCase());
+}
+
+function setDOMAttributes(el, attributes = {}, omit = []) {
+	const names = new Set(Object.keys(attributes || {}));
+	for (const attr of Array.from(el.attributes || [])) {
+		if (!names.has(attr.name) || omit.includes(attr.name)) {
+			el.removeAttribute(attr.name);
+		}
+	}
+	Object.entries(attributes || {}).forEach(([name, value]) => {
+		if (omit.includes(name) || value === false || value == null) return;
+		if (value === true) {
+			el.setAttribute(name, "");
+		} else {
+			el.setAttribute(name, String(value));
+		}
+	});
 }
 
 function buildDOMNode(block) {
@@ -174,6 +168,87 @@ function toDOM(input) {
 	return buildDOMNode(input);
 }
 
+function escapeText(s) {
+	return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeAttr(s) {
+	return String(s)
+		.replace(/&/g, "&amp;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;")
+		.replace(/</g, "&lt;");
+}
+
+function escapeComment(s) {
+	return String(s).replace(/--/g, "- -");
+}
+
+function renderAttributes(attributes = {}, omit = []) {
+	const parts = [];
+	for (const [name, value] of Object.entries(attributes || {})) {
+		if (omit.includes(name) || value === false || value == null) continue;
+		if (value === true) {
+			parts.push(` ${name}`);
+			continue;
+		}
+		parts.push(` ${name}="${escapeAttr(value)}"`);
+	}
+	return parts.join("");
+}
+
+function renderChildren(children, raw = false) {
+	if (!Array.isArray(children) || children.length === 0) return "";
+	return children.map((child) => toHTMLNode(child, raw)).join("");
+}
+
+function toHTMLNode(node, rawParent = false) {
+	if (!node) return "";
+	if (Array.isArray(node)) {
+		return node.map((child) => toHTMLNode(child, rawParent)).join("");
+	}
+	if (node.type === "#text") {
+		const value = node.value || "";
+		return rawParent ? value : escapeText(value);
+	}
+	if (node.type === "#comment") {
+		return `<!--${escapeComment(node.value || "")}-->`;
+	}
+	if (node.type === "document" || node.type === "region") {
+		return renderChildren(node.children, rawParent);
+	}
+
+	const tag = getTagName(node);
+	const omit = getOmitList(node.type);
+	const attrs = renderAttributes(node.attributes, omit);
+	if (isVoid(tag)) return `<${tag}${attrs}>`;
+
+	const raw = isRawContent(tag);
+	const inner = renderChildren(node.children, raw);
+	if (isBlockCode(node)) {
+		const lang = getCodeLanguage(node);
+		const codeAttrs = lang ? ` class="language-${escapeAttr(lang)}"` : "";
+		let rawText = "";
+		if (Array.isArray(node.children)) {
+			for (const child of node.children) {
+				if (child && child.type === "#text") rawText += child.value || "";
+			}
+		}
+		if (!rawText && node.children?.[0]?.value) rawText = node.children[0].value;
+		return `<pre><code${codeAttrs}>${escapeText(rawText)}</code></pre>`;
+	}
+	if (isInlineCode(node)) {
+		const innerText = node.children?.[0]?.value || "";
+		return `<${tag}${attrs}>${escapeText(innerText)}</${tag}>`;
+	}
+	return `<${tag}${attrs}>${inner}</${tag}>`;
+}
+
+function toHTML(input) {
+	if (!input) return "";
+	return toHTMLNode(input, false);
+}
+
 export {
 	buildDOMNode,
 	toDOM,
@@ -187,4 +262,5 @@ export {
 	getCodeLanguage,
 	isVoid,
 	isRawContent,
+	toHTML,
 };

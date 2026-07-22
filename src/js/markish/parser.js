@@ -1,5 +1,5 @@
-import { DocumentFactory } from "../model.js";
-import { profile } from "../profile.js";
+import { DocumentFactory } from "./model.js";
+import { createProfile } from "./profile.js";
 
 function escapeRegExp(value) {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -86,7 +86,7 @@ class TagParser extends ContainerParser {}
 
 class ParserContext {
 	constructor(source = "", p = undefined, options = undefined) {
-		this.profile = profile(p);
+		this.profile = createProfile(p);
 		this.factory = this.profile.factory || new DocumentFactory();
 		this.engine = null;
 		this.options = { ...this.profile.options, ...options };
@@ -201,7 +201,42 @@ class ParserContext {
 		this.source = `${this.source.slice(0, start)}${value}${this.source.slice(end)}`;
 		this.limit = this.source.length;
 		this.invalidate(start, Math.max(end, start + value.length));
+		this.shiftOffsets(start, end, value.length - (end - start));
 		return this;
+	}
+
+	shiftOffsets(start, end, delta, regions = this.regions) {
+		if (!delta) return;
+		for (const region of regions) {
+			if (region.start >= end) region.start += delta;
+			if (region.end >= end) region.end += delta;
+			if (region.contentStart >= end) region.contentStart += delta;
+			if (region.contentEnd >= end) region.contentEnd += delta;
+			if (region.state !== "dirty") {
+				region.children = this.shiftNodeOffsets(
+					region.children || [],
+					delta,
+				);
+			}
+			this.shiftOffsets(start, end, delta, region.regions || []);
+		}
+	}
+
+	shiftNodeOffsets(nodes, delta) {
+		return nodes.map((node) => {
+			if (!node || typeof node !== "object") return node;
+			const shifted = { ...node };
+			if (typeof shifted.start === "number" && shifted.start >= 0) {
+				shifted.start += delta;
+			}
+			if (typeof shifted.end === "number" && shifted.end >= 0) {
+				shifted.end += delta;
+			}
+			if (Array.isArray(shifted.children)) {
+				shifted.children = this.shiftNodeOffsets(shifted.children, delta);
+			}
+			return shifted;
+		});
 	}
 
 	invalidate(start = 0, end = this.source.length) {
@@ -211,10 +246,12 @@ class ParserContext {
 			this.markRegionDirty(region);
 			if (region.kind === "text") {
 				this.scheduleRegionScan(parent || null);
-			} else if (start < region.contentStart || end > region.contentEnd) {
-				this.scheduleRegionScan(parent || null);
 			} else if (region.kind === "container") {
-				this.scheduleRegionScan(region);
+				this.scheduleRegionScan(parent || null);
+			} else {
+				// Delimiter-based regions can open or close after an edit anywhere
+				// in their content, so rescan their containing scope.
+				this.scheduleRegionScan(parent || null);
 			}
 		} else {
 			this.scheduleRegionScan(null);
@@ -291,13 +328,13 @@ class ParserContext {
 
 	refreshDocumentChildren() {
 		this.document.regions = this.regions;
-		this.document.children = this.factory.flattenRegions(this.regions);
+		this.document.children = this.factory.flattenRegionChildren(this.regions);
 	}
 }
 
 class ParserEngine {
 	constructor(p = undefined) {
-		this.profile = profile(p);
+		this.profile = createProfile(p);
 	}
 
 	createContext(source = "", p = this.profile, options = undefined) {
@@ -346,6 +383,7 @@ class ParserEngine {
 	scanRegions(context, owner = undefined, start = undefined, end = undefined) {
 		const regionStart = start ?? (owner ? owner.contentStart : 0);
 		const regionEnd = end ?? (owner ? owner.contentEnd : context.source.length);
+		const previous = owner ? owner.regions || [] : context.regions || [];
 		const scanned = [];
 		let offset = regionStart;
 
@@ -366,16 +404,50 @@ class ParserEngine {
 			offset = nextOffset;
 		}
 
+		const stable = this.reuseRegionIds(context, previous, scanned);
 		if (owner) {
-			owner.regions = scanned;
-			owner.draftRegions = scanned;
+			owner.regions = stable;
+			owner.draftRegions = stable;
 			owner.state = owner.closed ? "dirty" : "open";
 		} else {
-			context.regions = scanned;
+			context.regions = stable;
 		}
 
 		context.pendingScanRegion = null;
 		context.pendingContainerReconciliation = true;
+	}
+
+	regionKey(context, region) {
+		const source = context.slice(region.start, region.end);
+		let hash = 2166136261;
+		for (let index = 0; index < source.length; index += 1) {
+			hash ^= source.charCodeAt(index);
+			hash = Math.imul(hash, 16777619);
+		}
+		return `${region.kind}:${region.name || ""}:${(hash >>> 0).toString(36)}:${source.length}`;
+	}
+
+	reuseRegionIds(context, previous, scanned) {
+		const candidates = new Map();
+		for (const region of previous) {
+			const key = region.sourceKey || `${region.kind}:${region.name || ""}`;
+			const list = candidates.get(key) || [];
+			list.push(region);
+			candidates.set(key, list);
+		}
+
+		return scanned.map((region) => {
+			const sourceKey = this.regionKey(context, region);
+			const key = sourceKey;
+			const list = candidates.get(key);
+			const previousRegion = list?.shift();
+			return {
+				...region,
+				sourceKey,
+				id: previousRegion?.id || region.id,
+				revision: previousRegion?.revision || region.revision,
+			};
+		});
 	}
 
 	matchRegion(context, offset, limit) {

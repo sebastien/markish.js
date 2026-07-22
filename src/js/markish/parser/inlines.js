@@ -3,7 +3,7 @@ import {
 	matchDelimiter,
 	normalizeReferenceLabel,
 	parseAttributes,
-} from "./engine.js";
+} from "../parser.js";
 import {
 	defaultBlockTags,
 	defaultRawTags,

@@ -6,7 +6,7 @@ import {
 	normalizeReferenceLabel,
 	parseAttributes,
 	RegionParser,
-} from "./engine.js";
+} from "../parser.js";
 
 function trimRange(context, start, end) {
 	let from = start;

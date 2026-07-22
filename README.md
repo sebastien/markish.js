@@ -26,9 +26,9 @@ latency matters.
 ## In a nutshell
 
 ```js
-import { parse, format, profile } from "./markish/index.js"
+import { parse, format, createProfile } from "./markish/index.js"
 
-const md = profile("md")
+const md = createProfile("md")
 
 const doc = parse("# Hello\n\nThis is **Markish**!", md)
 // -> { type: "document", children: [...], regions: [...] }
@@ -40,24 +40,28 @@ console.log(JSON.stringify(doc, null, 2))
 
 - `parse(text, profile?, options?)` — parses text with a profile (defaults to Markdown), returns an AST document.
 - `format(document, profile?)` — formats a document using the profile's `format` function.
-- `profile(nameOrConfig?, overrides?)` — returns a normalized profile. Accepts `"md"`, `"markdown"`, or a config object. `profile({...})` without a name yields a minimal profile.
-- `text(value)`, `comment(value)`, `node(name, attributes?, ...children)`, `region(kind, attributes?, children?)`, `document(children?, regions?)` — AST node constructors from `model.js`.
+- `createProfile(nameOrConfig?, overrides?)` — returns a normalized profile. Accepts `"md"`, `"markdown"`, or a config object. Calling it without a name creates the default Markdown profile.
+- `createTextNode(value)`, `createCommentNode(value)`, `createNode(name, attributes?, ...children)`, `createRegion(kind, attributes?, children?)`, `createDocument(attributes?, children?, regions?)` — AST node constructors.
 - `DocumentFactory` — wraps the node constructors as methods; replaceable in profiles for custom ASTs.
+- `createMarkdownProfile(overrides?)` — creates the built-in Markdown profile with region, container, block, and inline parsers.
 - `ParserEngine` — the core parsing orchestrator, with `parse()`, `step()`, `createContext()`.
 - `ParserContext` — stateful context with cursor, region stack, dirty-region tracking, and incremental editing support (`replace()`, `invalidate()`, `append()`).
 - `BlockParser`, `InlineParser`, `RegionParser`, `ContainerParser`, `TagParser` — base classes for custom parsers.
-- Block parsers: `HeadingBlockParser`, `ThematicBreakBlockParser`, `IndentedCodeBlockParser`, `BlockquoteBlockParser`, `ListBlockParser`, `ParagraphBlockParser`, and their corresponding factory functions.
-- Region parsers: `DelimitedRegionParser`, `FencedCodeRegionParser`, `HtmlXmlTagParser`, and factory functions.
-- Inline parsers: `EscapeInlineParser`, `HardBreakInlineParser`, `CodeSpanInlineParser`, `EmphasisInlineParser`, `LinkInlineParser`, `ImageInlineParser`, `AutolinkInlineParser`, `DelimitedInlineParser`, and factory functions.
+- `toHTML(document)`, `toDOM(document)` — serialize a document to HTML or create DOM nodes.
+- `buildDOMNode(node)` — build a DOM node for an individual AST node.
+- `IncrementalRenderer`, `MarkishHTMLRenderer`, `HTMLRendererStrategy`, and `RendererStrategy` — render and update documents incrementally in a DOM container.
+- Parser implementations are available through the `parsers` namespace or the dedicated parser modules. Markdown includes `HeadingBlockParser`, `ThematicBreakBlockParser`, `ReferenceDefinitionBlockParser`, `FencedCodeBlockParser`, `IndentedCodeBlockParser`, `BlockquoteBlockParser`, `ListBlockParser`, and `ParagraphBlockParser`; its region and container parsers include `DelimitedRegionParser`, `FencedCodeRegionParser`, and `HtmlXmlTagParser`.
+- Inline parsers include `EscapeInlineParser`, `HardBreakInlineParser`, `CodeSpanInlineParser`, `EmphasisInlineParser`, `LinkInlineParser`, `ReferenceLinkInlineParser`, `ImageInlineParser`, `ReferenceImageInlineParser`, `AutolinkInlineParser`, `HtmlXmlInlineParser`, and `DelimitedInlineParser`.
 
 ### Modules
 
-- [`src/js/markish/parser/engine.js`](src/js/markish/parser/engine.js): core parser engine, context, and base parser classes.
-- [`src/js/markish/parser/blocks.js`](src/js/markish/parser/blocks.js): block-level parsers (headings, lists, quotes, code, etc.) and region parsers.
-- [`src/js/markish/parser/inlines.js`](src/js/markish/parser/inlines.js): inline parsers (emphasis, links, images, code spans, escapes, hard breaks).
-- [`src/js/markish/frontend/markdown.js`](src/js/markish/frontend/markdown.js): the baseline Markdown profile definition.
+- [`src/js/markish/parser.js`](src/js/markish/parser.js): parser engine, contexts, and base parser classes.
+- [`src/js/markish/parser/blocks.js`](src/js/markish/parser/blocks.js): block-level and region parser implementations.
+- [`src/js/markish/parser/inlines.js`](src/js/markish/parser/inlines.js): inline parser implementations.
+- [`src/js/markish/profile.js`](src/js/markish/profile.js): profile normalization and the built-in Markdown profile.
 - [`src/js/markish/model.js`](src/js/markish/model.js): AST node constructors and `DocumentFactory`.
-- [`src/js/markish/profile.js`](src/js/markish/profile.js): profile normalization and defaults.
+- [`src/js/markish/render.js`](src/js/markish/render.js): HTML, DOM, and shared rendering rules.
+- [`src/js/markish/ui.js`](src/js/markish/ui.js): incremental rendering entry points and renderer strategies.
 
 # Features
 
@@ -67,3 +71,16 @@ console.log(JSON.stringify(doc, null, 2))
 - *No dependencies*: pure vanilla JavaScript with native ESM, works in browsers and Node.js without a build step.
 - *Layered parser architecture*: regions, containers, blocks, and inlines each have dedicated parser interfaces.
 - *Composable and embeddable*: compact enough for embedded UIs, small tools, and incremental editing surfaces.
+
+## Demo
+
+The browser renderer example is available at
+[`examples/markdown-renderer.example.html`](examples/markdown-renderer.example.html).
+
+## Incremental regions
+
+Markish first divides the source stream into regions. Regions may contain raw,
+embedded, or recursively parsed content. Edits mark only the owning region dirty;
+unchanged regions retain their identity using a source-content signature while
+their offsets are updated by the surrounding scan. The parser then reparses dirty
+regions and reconciles their children.
